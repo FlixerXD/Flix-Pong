@@ -2592,7 +2592,7 @@ while True:
                                                         pygame.K_ESCAPE):
             go_back()
         if event.type == pygame.MOUSEBUTTONDOWN:
-            if (was in ("play", "countdown") and getattr(event, "touch", False)
+            if (getattr(event, "touch", False)
                     and any(abs(event.pos[0] - point[0]) <= 2
                             and abs(event.pos[1] - point[1]) <= 2
                             for point in finger_down)):
@@ -2610,8 +2610,7 @@ while True:
             if (state in ("play", "countdown") and state == was
                     and event.buttons[0]):
                 drag_at(*event.pos)
-        elif (event.type == pygame.FINGERDOWN and was in ("play", "countdown")
-              and state == was):
+        elif event.type == pygame.FINGERDOWN and state == was:
             tap((event.x * W, event.y * H))
             if state in ("play", "countdown"):
                 drag(event)
