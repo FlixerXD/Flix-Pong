@@ -1197,6 +1197,7 @@ BROKER, PORT = "broker.hivemq.com", 1883
 ONLINE_PROTOCOL = "v2"  # Bump this to separate incompatible app versions.
 ROOT = f"flixerxd_pong/{ONLINE_PROTOCOL}/"
 MY_ID = "%012x" % random.getrandbits(48)
+VERSION_LABEL = "Alpha v1.5"
 
 home_buttons = {"Play": button(0.48), "Settings": button(0.61)}
 online_button = button(0.81)
@@ -1679,6 +1680,8 @@ def draw(flip=True):
         screen.fill(BG)
         if state in ("home", "menu"):
             text("PING PONG", (W // 2, H // 4), use=big_font)
+            version = font.render(VERSION_LABEL, True, WHITE)
+            screen.blit(version, (W - version.get_width() - 12, 12))
             for name, rect in (home_buttons if state == "home" else mode_buttons).items():
                 draw_button(name, rect)
             if state == "menu":
