@@ -354,7 +354,8 @@ def ability_buttons():
         keys = [key for key in ABILITIES if enabled[key]]
         for i, key in enumerate([] if sim else keys):
             width, height = int(W * 0.3), H // 18
-            found[0, key] = pygame.Rect(W - (i + 1) * width, H - height,
+            found[0, key] = pygame.Rect(W - (i + 1) * width,
+                                        H - height - H // 24,
                                         width - 8, height)
             if two_players:
                 found[1, key] = pygame.Rect(i * width, 0, width - 8, height)
@@ -567,6 +568,8 @@ def move_ball(dt):
                 state = "over"  # one miss ends the run
                 return
             if ball.top > board.bottom:
+                if endless_1p():
+                    scores[0] = 0
                 scores[1] += 1
                 serve(1)
             else:
@@ -1226,7 +1229,7 @@ BROKER, PORT = "broker.hivemq.com", 1883
 ONLINE_PROTOCOL = "v3"  # Bump this to separate incompatible app versions.
 ROOT = f"flixerxd_pong/{ONLINE_PROTOCOL}/"
 MY_ID = "%012x" % random.getrandbits(48)
-VERSION_LABEL = "Alpha v1.5"
+VERSION_LABEL = "Alpha v1.2.0"
 
 home_buttons = {"Play": button(0.44), "Leaderboard": button(0.55),
                 "Account": button(0.66), "Settings": button(0.77)}
@@ -1465,6 +1468,7 @@ def start_game():
         top.centery = board.top + int(board.h * 0.11)
         player.centerx = top.centerx = board.centerx
         serve(1)
+    award_game_achievements()
 
 
 def across(x):
@@ -1833,8 +1837,73 @@ def save_data():
         pass
 
 
+ACHIEVEMENTS = {
+    "Player": {"description": "Play a game",
+               "colors": ((255, 232, 80), (255, 170, 20))},
+    "Owner": {"description": "Reserved for FlixerXD",
+              "colors": ((35, 75, 155), (0, 0, 0))},
+}
+
+
+def normalize_account(profile):
+    achievements = profile.get("achievements", [])
+    if not isinstance(achievements, list):
+        achievements = []
+    unlocked = [tag for tag in ACHIEVEMENTS if tag in achievements]
+    name = profile.get("name")
+    is_owner = isinstance(name, str) and name.casefold() == "flixerxd"
+    if not is_owner:
+        unlocked = [tag for tag in unlocked if tag != "Owner"]
+    tag = profile.get("tag")
+    if tag not in unlocked:
+        tag = None
+    changed = (profile.get("achievements") != unlocked
+               or profile.get("tag") != tag)
+    profile["achievements"] = unlocked
+    profile["tag"] = tag
+    if is_owner and "Owner" not in unlocked:
+        profile["achievements"].append("Owner")
+        changed = True
+    if changed:
+        profile["dirty"] = True
+    return changed
+
+
 def account():
-    return data["accounts"].get(data["current"])
+    mine = data["accounts"].get(data["current"])
+    if mine:
+        normalize_account(mine)
+    return mine
+
+
+_migrated = False
+for _profile in data["accounts"].values():
+    _migrated = normalize_account(_profile) or _migrated
+if _migrated:
+    save_data()
+
+
+def equip_tag(tag):
+    mine = account()
+    if mine and tag in mine["achievements"]:
+        mine["tag"] = None if mine["tag"] == tag else tag
+        mine["tag_dirty"] = True
+        mine["dirty"] = True
+        save_data()
+
+
+def award_game_achievements():
+    mine = account()
+    if not mine or not isinstance(mine.get("name"), str):
+        return
+    unlocked = set(mine["achievements"])
+    unlocked.add("Player")
+    if mine["name"].casefold() == "flixerxd":
+        unlocked.add("Owner")
+    if unlocked != set(mine["achievements"]):
+        mine["achievements"] = [tag for tag in ACHIEVEMENTS if tag in unlocked]
+        mine["dirty"] = True
+        save_data()
 
 
 def me():
@@ -1941,7 +2010,11 @@ def net_tick(dt):
 
 # ---- screens ----
 account_buttons = {"Log in": button(0.4), "Sign up": button(0.52),
-                   "Log out": button(0.64)}
+                   "Log out": button(0.64), "Achievements": button(0.76)}
+achievement_rows = {
+    "Player": pygame.Rect(W // 20, int(H * 0.38), W * 9 // 10, H // 10),
+    "Owner": pygame.Rect(W // 20, int(H * 0.52), W * 9 // 10, H // 10),
+}
 name_box, pass_box = button(0.17, 0.85), button(0.27, 0.85)
 tabs = {"Bot": pygame.Rect(W // 20, H // 6, W * 43 // 100, H // 16),
         "Player": pygame.Rect(W * 52 // 100, H // 6, W * 43 // 100, H // 16)}
@@ -1998,6 +2071,18 @@ def type_key(key):
 _tap2, _draw2 = tap, draw
 
 
+def draw_gradient_text(label, x, y, colors):
+    start, end = colors
+    steps = max(1, len(label) - 1)
+    for i, char in enumerate(label):
+        ratio = i / steps
+        colour = tuple(round(a + (b - a) * ratio)
+                       for a, b in zip(start, end))
+        image = font.render(char, True, colour)
+        screen.blit(image, (x, y))
+        x += image.get_width()
+
+
 def tap(point):
     global state, searching, note
     if state == "home" and home_buttons["Account"].collidepoint(point):
@@ -2009,13 +2094,23 @@ def tap(point):
             state = "home"
         for label, rect in account_buttons.items():
             if rect.collidepoint(point):
-                if label == "Log out":
+                if label == "Achievements":
+                    state = "achievements"
+                elif label == "Log out":
                     data["current"] = None
                     save_data()
                 else:
                     form.update(mode=label, name="", password="",
                                 field="name", message="")
                     state = "keyboard"
+    elif state == "achievements":
+        if back_button.collidepoint(point):
+            state = "account"
+        elif account():
+            for tag, rect in achievement_rows.items():
+                if rect.collidepoint(point):
+                    equip_tag(tag)
+                    break
     elif state == "keyboard":
         if back_button.collidepoint(point):
             state = "account"
@@ -2056,7 +2151,24 @@ def draw(flip=True):
         for label, rect in account_buttons.items():
             if mine or label != "Log out":
                 draw_button(label, rect)
-        text("Works on any phone", (W // 2, int(H * 0.76)))
+    elif state == "achievements":
+        screen.fill(BG)
+        text("ACHIEVEMENTS", (W // 2, H // 9), use=big_font)
+        if not mine:
+            text("Log in to earn and equip tags", (W // 2, H // 3))
+        else:
+            text("Tap an unlocked achievement to equip its tag",
+                 (W // 2, int(H * 0.25)))
+            for tag, rect in achievement_rows.items():
+                unlocked = tag in mine["achievements"]
+                selected = mine["tag"] == tag
+                status = "EQUIPPED" if selected else "UNLOCKED" if unlocked else "LOCKED"
+                draw_button(f"{tag}  -  {status}", rect,
+                            (40, 140, 80) if selected else None)
+                text(ACHIEVEMENTS[tag]["description"],
+                     (W // 2, rect.bottom + H // 35))
+            text("Tap the equipped tag again to unequip it",
+                 (W // 2, int(H * 0.72)))
     elif state == "keyboard":
         screen.fill(BG)
         text(form["mode"], (W // 2, H // 12), use=big_font)
@@ -2081,8 +2193,22 @@ def draw(flip=True):
         else:
             text("Ranked Elo, all players", (W // 2, int(H * 0.28)))
         _, rows, error = board_cache.get(board_key(), (0, None, None))
-        for i, (name, value) in enumerate(rows or []):
-            text(f"{i + 1}. {name}   {value}", (W // 2, int(H * (0.39 + i * 0.055))))
+        for i, (name, value, tag) in enumerate(rows or []):
+            label = f"{i + 1}. "
+            prefix = f"[{tag}] " if tag else ""
+            row = font.render(f"{label}{prefix}{name}   {value}", True, WHITE)
+            x = (W - row.get_width()) // 2
+            y = int(H * (0.39 + i * 0.055)) - row.get_height() // 2
+            screen.blit(row, (x, y))
+            if tag:
+                tag_text = f"[{tag}]"
+                tag_x = x + font.size(label)[0]
+                if tag == "Owner":
+                    outline = font.render(tag_text, True, (130, 155, 200))
+                    for offset in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        screen.blit(outline, (tag_x + offset[0], y + offset[1]))
+                draw_gradient_text(tag_text, tag_x, y,
+                                   ACHIEVEMENTS[tag]["colors"])
         if not rows:
             text("Can't connect" if error else
                  "Loading..." if rows is None else "No scores yet", (W // 2, H // 2))
@@ -2092,7 +2218,7 @@ def draw(flip=True):
             text(mine["name"] if mine else "", (W // 2, int(H * 0.34)))
         elif state == "over" and endless_1p() and not mine:
             text("Log in to save scores", (W // 2, int(H * 0.42)))
-    if state in ("account", "keyboard", "board"):
+    if state in ("account", "achievements", "keyboard", "board"):
         draw_button("Back", back_button)
     if flip:
         pygame.display.flip()
@@ -2174,8 +2300,24 @@ def token_for(uid, refresh):
 
 
 def save_profile(uid, profile, token):
-    body = {"name": profile["name"], "elo": profile["elo"], "best": profile["best"]}
+    body = {"name": profile["name"], "elo": profile["elo"],
+            "best": profile["best"],
+            "achievements": profile["achievements"], "tag": profile["tag"]}
     http(f"{DB_URL}/players/{uid}.json?auth={token}", body, "PUT")
+
+
+def profile_tag(profile):
+    tag = profile.get("tag")
+    unlocked = profile.get("achievements", [])
+    if (not isinstance(tag, str) or tag not in ACHIEVEMENTS
+            or not isinstance(unlocked, list)
+            or tag not in unlocked):
+        return None
+    name = profile.get("name")
+    if tag == "Owner" and (
+            not isinstance(name, str) or name.casefold() != "flixerxd"):
+        return None
+    return tag
 
 
 def sign_in(mode, name, password):
@@ -2187,7 +2329,8 @@ def sign_in(mode, name, password):
     uid, token = reply["localId"], reply["idToken"]
     tokens[uid] = (token, time.time() + int(reply["expiresIn"]) - 60)
     found = http(f"{DB_URL}/players/{uid}.json")
-    profile = {"name": name, "elo": 1000, "best": {}}
+    profile = {"name": name, "elo": 1000, "best": {},
+               "achievements": [], "tag": None}
     if found:
         profile.update(found)
     else:
@@ -2222,14 +2365,23 @@ def signed_in(result, error):
         return
     uid, profile = result
     old = data["accounts"].get(uid, {})
+    normalize_account(profile)
+    if old:
+        normalize_account(old)
     if old.get("dirty"):  # keep progress that wasn't uploaded yet
         profile["elo"] = old["elo"]
         for key, value in old["best"].items():
             profile["best"][key] = max(value, profile["best"].get(key, 0))
+        profile["achievements"] = list(set(profile.get("achievements", []))
+                                       | set(old.get("achievements", [])))
+        if old.get("tag_dirty"):
+            profile["tag"] = old["tag"]
+            profile["tag_dirty"] = True
         profile["dirty"] = True
     if "pending" in old:
         profile["pending"] = old["pending"]
     data["accounts"][uid] = profile
+    normalize_account(profile)
     data["current"] = uid
     settle_unfinished()
     save_data()
@@ -2250,21 +2402,49 @@ def refresh_profile():
         best = dict(found.get("best", {}))
         for key, value in copy["best"].items():
             best[key] = max(value, best.get(key, 0))
+        remote_achievements = found.get("achievements", [])
+        if not isinstance(remote_achievements, list):
+            remote_achievements = []
+        achievements = {tag for tag in remote_achievements
+                        if isinstance(tag, str) and tag in ACHIEVEMENTS}
+        achievements.update(copy["achievements"])
+        if copy["name"].casefold() == "flixerxd":
+            achievements.add("Owner")
+        if copy.get("tag_dirty"):
+            tag = copy["tag"]
+        else:
+            tag = found.get("tag")
+            if not isinstance(tag, str) or tag not in achievements:
+                tag = copy["tag"]
+        if not isinstance(tag, str) or tag not in achievements:
+            tag = None
         if copy.get("dirty"):
-            copy["best"] = best
-            save_profile(uid, copy, token_for(uid, copy["refresh"]))
-            return copy["elo"], best
-        return found.get("elo", copy["elo"]), best
+            upload = dict(copy)
+            upload["best"] = best
+            upload["achievements"] = [name for name in ACHIEVEMENTS
+                                      if name in achievements]
+            upload["tag"] = tag
+            save_profile(uid, upload, token_for(uid, copy["refresh"]))
+            return copy["elo"], best, upload["achievements"], tag
+        return (found.get("elo", copy["elo"]), best,
+                [tag for tag in ACHIEVEMENTS if tag in achievements], tag)
 
     def done(result, error):
         if error:
             return  # tried again later
-        elo, best = result
+        elo, best, achievements, tag = result
         for key, value in best.items():
             mine["best"][key] = max(value, mine["best"].get(key, 0))
+        mine["achievements"] = [name for name in ACHIEVEMENTS
+                                if name in set(mine["achievements"]) | set(achievements)]
+        if mine.get("tag") == copy.get("tag"):
+            mine["tag"] = tag
+            if mine.get("tag_dirty") and tag == copy.get("tag"):
+                mine.pop("tag_dirty", None)
         if mine["elo"] == copy["elo"]:  # nothing changed while uploading
             mine["elo"] = elo
-            if mine["best"] == best:
+            if (mine["best"] == best and mine["achievements"] == achievements
+                    and mine["tag"] == tag):
                 mine.pop("dirty", None)
         save_data()
 
@@ -2278,7 +2458,8 @@ def fetch_board(key):
         query = urllib.parse.urlencode({"orderBy": f'"{order}"', "limitToLast": 8})
         found = http(f"{DB_URL}/players.json?{query}") or {}
         rows = [(p["name"], p["elo"] if key == "Player"
-                 else p.get("best", {}).get(key, 0)) for p in found.values()]
+                 else p.get("best", {}).get(key, 0), profile_tag(p))
+                for p in found.values() if isinstance(p, dict) and "name" in p]
         return sorted((r for r in rows if r[1]), key=lambda r: -r[1])
 
     def done(rows, error):
