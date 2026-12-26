@@ -13,6 +13,7 @@ import time
 
 import pygame
 
+os.environ["SDL_IOS_ORIENTATIONS"] = "Portrait"  # also used on Android
 pygame.mixer.pre_init(22050, -16, 1, 512, allowedchanges=0)
 pygame.init()
 screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
@@ -121,7 +122,9 @@ raging = False
 
 
 PREFS = {"music": 70, "game_music": 70, "sfx": 70,
-         "bg": 0, "buttons": 0, "ball": 0, "best": 0}
+         "bg": 0, "buttons": 0, "ball": 0, "best": 0, "break100": 1}
+extra = None  # second ball: [pos, vel, curve, raging, rect]
+new_ball = take_break = False
 survived = 0
 BACKGROUNDS = {"Default": (10, 20, 40), "Black": (0, 0, 0),
                "Purple": (35, 10, 50), "Forest": (8, 35, 22)}
@@ -352,7 +355,8 @@ def new_aim(side):
 
 
 def serve(direction):
-    global raging, curve
+    global raging, curve, extra, new_ball, take_break
+    extra, new_ball, take_break = None, False, False
     raging = False
     curve = 0.0
     global rally
@@ -468,8 +472,12 @@ def survival():
 
 
 def rally_event():
-    global rally
+    global rally, new_ball, take_break
     rally += 1
+    if rally == 50:  # only once, so there are never more than 2 balls
+        new_ball = True
+    if rally == 100 and not sim and (online or PREFS["break100"]):
+        take_break = True
     if rally % 25 == 10:
         limit = H * (50 if CONFIG["no_max"] else 2.5)
         vel[0] *= 1.33
@@ -549,6 +557,57 @@ def move_ball(dt):
             if max(scores) >= CONFIG["win"]:
                 state = "over"
             return
+
+
+def swap_balls():
+    """Trade places with the second ball, so the same code can move both."""
+    global ball, curve, raging
+    other_pos, other_vel, other_curve, other_raging, other_rect = extra
+    extra[:] = [pos[:], vel[:], curve, raging, ball]
+    pos[:], vel[:] = other_pos, other_vel
+    curve, raging, ball = other_curve, other_raging, other_rect
+
+
+def move_balls(dt):
+    global extra, new_ball, take_break, state, countdown
+    move_ball(dt)
+    if extra and state == "play":
+        swap_balls()
+        move_ball(dt)
+        if extra:  # a point removes the second ball
+            swap_balls()
+    if state != "play":
+        return
+    if new_ball and not extra:
+        new_ball = False
+        rect = ball.copy()
+        rect.center = board.center
+        speed = CONFIG["start"] / 100
+        extra = [[rect.x, rect.y],
+                 [random.choice((-1, 1)) * W * speed,
+                  random.choice((-1, 1)) * H * speed], 0.0, False, rect]
+        banner[:] = ["2 BALLS!", 1.5]
+    if take_break:
+        take_break = False
+        state, countdown = "countdown", 5.0
+        banner[:] = ["BREAK TIME", 5.0]
+
+
+def arrives_in(side, rect, speed):
+    if (speed[1] < 0) != (side == 1):
+        return float("inf")
+    gap = rect.top - top.bottom if side == 1 else player.top - rect.bottom
+    return max(0, gap) / max(1, abs(speed[1]))
+
+
+def bot_chase(side, dt):
+    """Bots go for whichever ball will reach them first."""
+    urgent = extra and arrives_in(side, extra[4], extra[1]) < arrives_in(side, ball, vel)
+    if urgent:
+        swap_balls()
+    move_bot(side, dt)
+    if urgent:
+        swap_balls()
 
 
 def preset_name(presets, value):
@@ -773,8 +832,8 @@ def update(dt):
             bot_use_abilities(side, dt)
             # bots are only slowed by a person's slow-mo
             by_person = "slowmo" in active and not is_bot(slow_owner)
-            move_bot(side, dt * speed if by_person else dt)
-    move_ball(dt * speed * (TWO_PLAYER_SPEED if two_players else 1))
+            bot_chase(side, dt * speed if by_person else dt)
+    move_balls(dt * speed * (TWO_PLAYER_SPEED if two_players else 1))
 
 
 def text(message, center, colour=WHITE, use=font):
@@ -1052,6 +1111,8 @@ def draw(flip=True):
         if curve:
             colour = (200, 110, 255)
         pygame.draw.ellipse(screen, colour, ball)
+        if extra:
+            pygame.draw.ellipse(screen, BALL_COLOR, extra[4])
         if survival():
             text(f"Score: {survived}", (W // 2, H // 2 + H // 12))
         else:
@@ -1140,8 +1201,8 @@ home_buttons = {"Play": button(0.48), "Settings": button(0.61)}
 online_button = button(0.81)
 online_rows = {name: button(0.27 + i * 0.1, 0.85) for i, name in enumerate(
     ("quick", "quick_ab", "create", "join", "ranked"))}
-options_rows = {name: button(0.27 + i * 0.095, 0.85) for i, name in enumerate(
-    ("bg", "buttons", "ball", "music", "game_music", "sfx"))}
+options_rows = {name: button(0.24 + i * 0.09, 0.85) for i, name in enumerate(
+    ("bg", "buttons", "ball", "music", "game_music", "sfx", "break100"))}
 keys = {str(n): pygame.Rect(W * (8 + 29 * ((n - 1) % 3)) // 100,
                             H * (32 + 10 * ((n - 1) // 3)) // 100,
                             W * 26 // 100, H // 12) for n in range(1, 10)}
@@ -1553,7 +1614,9 @@ def tap(point):
         for name, rect in options_rows.items():
             if rect.collidepoint(point):
                 step = -1 if point[0] < rect.centerx else 1
-                if name in ("bg", "buttons", "ball"):
+                if name == "break100":
+                    PREFS[name] = 1 - PREFS[name]
+                elif name in ("bg", "buttons", "ball"):
                     choices = {"bg": BACKGROUNDS, "buttons": BUTTONS, "ball": BALLS}
                     PREFS[name] = (PREFS[name] + step) % len(choices[name])
                     apply_colors()
@@ -1627,7 +1690,8 @@ def draw(flip=True):
                       "ball": f"Ball: {list(BALLS)[PREFS['ball']]}",
                       "music": f"Menu music: {PREFS['music']}%",
                       "game_music": f"Game music: {PREFS['game_music']}%",
-                      "sfx": f"SFX: {PREFS['sfx']}%"}
+                      "sfx": f"SFX: {PREFS['sfx']}%",
+                      "break100": f"Break at 100: {'ON' if PREFS['break100'] else 'OFF'}"}
             for name, rect in options_rows.items():
                 draw_button(f"<  {labels[name]}  >", rect)
             draw_button("Back", back_button)
