@@ -121,7 +121,8 @@ raging = False
 
 
 PREFS = {"music": 70, "game_music": 70, "sfx": 70,
-         "bg": 0, "buttons": 0, "ball": 0}
+         "bg": 0, "buttons": 0, "ball": 0, "best": 0}
+survived = 0
 BACKGROUNDS = {"Default": (10, 20, 40), "Black": (0, 0, 0),
                "Purple": (35, 10, 50), "Forest": (8, 35, 22)}
 BUTTONS = {"Default": (50, 70, 120), "Purple": (100, 55, 140),
@@ -231,11 +232,13 @@ def adv_number_rows():
 flix_saved = None  # your settings, put back after The Flix Test
 
 
-def run_flix_test():
+def run_flix_test(mini=False):
     global flix_saved, level, level2, abilities_on, sim_speed, gear_open
     flix_saved = (dict(CONFIG), {k: dict(v) for k, v in ABILITIES.items()},
                   dict(enabled), abilities_on, level, level2, sim_speed)
-    CONFIG.update(map=100, ball=ADVANCED["ball"][2], paddle=ADVANCED["paddle"][2],
+    size = 1 if mini else 2  # ADVANCED holds (label, lowest, highest, ...)
+    CONFIG.update(map=100, ball=ADVANCED["ball"][size],
+                  paddle=ADVANCED["paddle"][size],
                   start=20, speed_up=20, no_max=1)
     ABILITIES["rage"].update(power=150, brake=0, zone=10)  # strongest rage
     ABILITIES["curve"].update(power=100)
@@ -287,7 +290,7 @@ def setup_rows():
         names.insert(0, "level")
     if simple_screen():
         if sim:
-            names = ["level2", "level", "sim_speed", "abilities", "flix"]
+            names = ["level2", "level", "sim_speed", "abilities", "flix", "miniflix"]
         else:
             names = ["diff:" + n for n in difficulty_names()] + ["abilities"]
     gap, height = (0.064, H // 18) if sim else (0.083, H // 14)
@@ -373,6 +376,8 @@ def start_game():
     player.centery = board.top + int(board.h * 0.89)
     top.centery = board.top + int(board.h * 0.11)
     player.centerx = top.centerx = board.centerx
+    global survived
+    survived = 0
     scores[:] = [0, 0]
     active.clear()
     cooling.clear()
@@ -457,14 +462,20 @@ def rage_speed():
     return speed
 
 
+def survival():
+    """1 player against the Perfect bot: just see how long you last."""
+    return not sim and not two_players and level == "Perfect"
+
+
 def rally_event():
     global rally
     rally += 1
-    if rally % 100 == 50:
-        vel[0] *= 0.75
-        vel[1] *= 0.75
-        banner[:] = ["SLOW DOWN", 1.5]
-    elif rally % 100 == 0:
+    if rally % 25 == 10:
+        limit = H * (50 if CONFIG["no_max"] else 2.5)
+        vel[0] *= 1.33
+        vel[1] = max(-limit, min(limit, vel[1] * 1.33))
+        banner[:] = ["SPEED UP!", 1.5]
+    elif rally % 25 == 0:
         vel[0] = random.choice((-1, 1)) * W * 180
         banner[:] = ["FLING!", 1.5]
 
@@ -518,8 +529,17 @@ def move_ball(dt):
                                          H * (50 if CONFIG["no_max"] else 2.5))
                 new_aim(1 - side)
                 rally_event()
+                if survival() and paddle is player:
+                    global survived
+                    survived += 1
 
         if ball.top > board.bottom or ball.bottom < board.top:
+            if survival() and ball.top > board.bottom:
+                state = "over"  # one miss ends the run
+                if survived > PREFS["best"]:
+                    PREFS["best"] = survived
+                    save_prefs()
+                return
             if ball.top > board.bottom:
                 scores[1] += 1
                 serve(1)
@@ -667,8 +687,8 @@ def tap(point):
                 if name.startswith("diff:"):
                     set_difficulty(name[5:])
                     continue
-                if name == "flix":
-                    run_flix_test()
+                if name in ("flix", "miniflix"):
+                    run_flix_test(name == "miniflix")
                     return
                 if name in ("level", "level2") and (
                         level if name == "level" else level2) == "Advanced":
@@ -978,6 +998,7 @@ def draw(flip=True):
             "level": f"< {'Red bot' if sim else 'Bot'}: {level} >",
             "level2": f"< Green bot: {level2} >",
             "flix": "The Flix Test",
+            "miniflix": "Mini Flix Test",
             "sim_speed": f"< Watch speed: {sim_speed}x >",
             "ball": f"< Ball: {preset_name(BALL_SIZES, CONFIG['ball'])} >",
             "paddle": f"< Paddle: {preset_name(PADDLE_SIZES, CONFIG['paddle'])} >",
@@ -995,7 +1016,7 @@ def draw(flip=True):
                 draw_gear(gear_rect(rect))
             else:
                 draw_button(labels[name], rect,
-                            (190, 110, 20) if name == "flix" else None)
+                            (190, 110, 20) if name.endswith("flix") else None)
         if panel_open():
             draw_panel()
         draw_button("Advanced options" if simple_screen() else "Super advanced",
@@ -1031,8 +1052,11 @@ def draw(flip=True):
         if curve:
             colour = (200, 110, 255)
         pygame.draw.ellipse(screen, colour, ball)
-        text(str(scores[1]), (W // 2, H // 2 - H // 12))
-        text(str(scores[0]), (W // 2, H // 2 + H // 12))
+        if survival():
+            text(f"Score: {survived}", (W // 2, H // 2 + H // 12))
+        else:
+            text(str(scores[1]), (W // 2, H // 2 - H // 12))
+            text(str(scores[0]), (W // 2, H // 2 + H // 12))
         if state == "countdown":
             text(str(int(countdown) + 1), (W // 2, int(H * 0.35)), GREEN, big_font)
         if "slowmo" in active:
@@ -1060,6 +1084,8 @@ def draw(flip=True):
                 winner = "Green bot wins!" if scores[0] > scores[1] else "Red bot wins!"
             if online:
                 winner = "You win!" if scores[0] > scores[1] else "You lose"
+            if survival():
+                winner = f"Score: {survived}  Best: {PREFS['best']}"
             text(winner, (W // 2, H // 3))
             text("Tap to leave" if online else "Tap to play again", (W // 2, H * 2 // 3))
             draw_button("Menu", back_button)
