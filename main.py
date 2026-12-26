@@ -711,8 +711,11 @@ def tap(point):
 
 
 def drag(event):
+    drag_at(event.x * W, event.y * H)
+
+
+def drag_at(x, y):
     """Each finger moves the paddle on its half, so 2 players can play."""
-    x, y = event.x * W, event.y * H
     buttons = [menu_button, *ability_buttons().values()]
     if sim or any(rect.collidepoint(x, y) for rect in buttons):
         return
@@ -1466,7 +1469,7 @@ def net_tick(dt):
         leave_match("Opponent disconnected")
 
 
-_update, _use, _buttons, _drag = update, use_ability, ability_buttons, drag
+_update, _use, _buttons, _drag_at = update, use_ability, ability_buttons, drag_at
 _tap, _draw = tap, draw
 
 
@@ -1492,9 +1495,12 @@ def ability_buttons():
 
 
 def drag(event):
+    drag_at(event.x * W, event.y * H)
+
+
+def drag_at(x, y):
     if not online:
-        return _drag(event)
-    x, y = event.x * W, event.y * H
+        return _drag_at(x, y)
     if any(r.collidepoint(x, y) for r in [menu_button, *ability_buttons().values()]):
         return
     player.centerx = int(x)
@@ -1916,17 +1922,38 @@ splash()
 while True:
     dt = min(clock.tick(60) / 1000, 0.05)
     was = state  # so one touch can't press buttons on two screens
+    events = pygame.event.get()
+    finger_down = [(event.x * W, event.y * H) for event in events
+                   if event.type == pygame.FINGERDOWN]
+    finger_motion = [(event.x * W, event.y * H) for event in events
+                     if event.type == pygame.FINGERMOTION]
 
-    for event in pygame.event.get():
+    for event in events:
         if event.type == pygame.QUIT:
             pygame.quit()
             sys.exit()
         if event.type == pygame.KEYDOWN and event.key in (pygame.K_AC_BACK,
                                                         pygame.K_ESCAPE):
             go_back()
-        # In a game, use finger events so both players can press buttons
-        if event.type == pygame.MOUSEBUTTONDOWN and was not in ("play", "countdown") and state == was:
-            tap(event.pos)
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            if (was in ("play", "countdown") and getattr(event, "touch", False)
+                    and any(abs(event.pos[0] - point[0]) <= 2
+                            and abs(event.pos[1] - point[1]) <= 2
+                            for point in finger_down)):
+                continue
+            if state == was:
+                tap(event.pos)
+                if state in ("play", "countdown"):
+                    drag_at(*event.pos)
+        elif event.type == pygame.MOUSEMOTION:
+            if (was in ("play", "countdown") and getattr(event, "touch", False)
+                    and any(abs(event.pos[0] - point[0]) <= 2
+                            and abs(event.pos[1] - point[1]) <= 2
+                            for point in finger_motion)):
+                continue
+            if (state in ("play", "countdown") and state == was
+                    and event.buttons[0]):
+                drag_at(*event.pos)
         elif (event.type == pygame.FINGERDOWN and was in ("play", "countdown")
               and state == was):
             tap((event.x * W, event.y * H))
