@@ -30,15 +30,17 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install buildozer cython==0.29.36
 
-      - name: Install Android SDK Build-Tools
+      - name: Set up Android SDK & Build-Tools
         run: |
-          mkdir -p ~/.buildozer/android/platform/android-sdk
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager \
-            --sdk_root=$HOME/.buildozer/android/platform/android-sdk \
-            "build-tools;34.0.0" "platforms;android-33" || true
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools"
+          cp -r /usr/local/lib/android/sdk/cmdline-tools/latest "$SDK_DIR/cmdline-tools/latest"
+          ln -s "$SDK_DIR/cmdline-tools/latest" "$SDK_DIR/tools"
+          yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses > /dev/null || true
+          "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;34.0.0" "platforms;android-33"
 
       - name: Build debug APK
-        run: yes | buildozer -v android debug
+        run: buildozer -v android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
