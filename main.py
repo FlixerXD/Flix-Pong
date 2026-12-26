@@ -1194,7 +1194,8 @@ def splash():
 # ============ SETTINGS, COLORS AND ONLINE PLAY ============
 # Online uses a free public MQTT test relay: no sign-up, but no guarantees.
 BROKER, PORT = "broker.hivemq.com", 1883
-ROOT = "flixerxd_pong/v1/"
+ONLINE_PROTOCOL = "v2"  # Bump this to separate incompatible app versions.
+ROOT = f"flixerxd_pong/{ONLINE_PROTOCOL}/"
 MY_ID = "%012x" % random.getrandbits(48)
 
 home_buttons = {"Play": button(0.48), "Settings": button(0.61)}
