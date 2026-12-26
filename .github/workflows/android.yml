@@ -28,7 +28,7 @@ jobs:
       - name: Install Buildozer
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install buildozer==1.5.0 cython==3.0.11
+          python3 -m pip install buildozer==1.5.0
 
       - name: Set up Android SDK & Build-Tools
         run: |
@@ -40,9 +40,28 @@ jobs:
           "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;34.0.0" "platforms;android-33"
 
       - name: Build debug APK
+        id: build-apk
         run: |
           set -o pipefail
           buildozer -v android debug 2>&1 | tee buildozer.log
+
+      - name: Summarize build diagnostics
+        if: always()
+        env:
+          BUILD_STATUS: ${{ steps.build-apk.outcome }}
+        run: |
+          {
+            echo "## Android build diagnostics"
+            echo "- Build step: \`$BUILD_STATUS\`"
+            if [[ -f buildozer.log ]]; then
+              echo "- Full verbose output is available in the \`buildozer-logs\` artifact ($(wc -l < buildozer.log) lines)."
+              if grep -q "You need cython" buildozer.log; then
+                echo "- Detected missing Cython in python-for-android's host Python; ensure \`cython\` is in the Buildozer requirements."
+              fi
+            else
+              echo "- No Buildozer log was produced."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Build Logs
         if: always()
