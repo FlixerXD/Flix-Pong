@@ -28,7 +28,7 @@ jobs:
       - name: Install Buildozer
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install buildozer cython==0.29.36
+          python3 -m pip install buildozer==1.5.0 cython==0.29.36
 
       - name: Set up Android SDK & Build-Tools
         run: |
