@@ -4,8 +4,8 @@ package.name = flixpong
 package.domain = com.flixerxd
 source.dir = .
 source.include_exts = py,png
-version = 1.0
-requirements = python3,pygame==2.5.2,cython==0.29.36
+version = 1.1.0
+requirements = python3,pygame==2.5.2,cython==0.29.36,openssl,certifi
 icon.filename = %(source.dir)s/icon.png
 presplash.color = #000000
 orientation = portrait

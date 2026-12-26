@@ -1,5 +1,7 @@
 import array
 import base64
+import functools
+import hashlib
 import io
 import json
 import math
@@ -7,9 +9,14 @@ import os
 import queue
 import random
 import socket
+import ssl
+import string
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import pygame
 
@@ -123,6 +130,7 @@ raging = False
 
 PREFS = {"music": 70, "game_music": 70, "sfx": 70,
          "bg": 0, "buttons": 0, "ball": 0, "best": 0, "break100": 1}
+endless = False
 extra = None  # second ball: [pos, vel, curve, raging, rect]
 new_ball = take_break = False
 survived = 0
@@ -296,7 +304,11 @@ def setup_rows():
             names = ["level2", "level", "sim_speed", "abilities", "flix", "miniflix"]
         else:
             names = ["diff:" + n for n in difficulty_names()] + ["abilities"]
+            if not two_players:
+                names.insert(-1, "mode")
     gap, height = (0.064, H // 18) if sim else (0.083, H // 14)
+    if simple_screen() and not sim and not two_players:
+        gap, height = 0.072, H // 15
     width = int(W * (0.56 if panel_open() else 0.8))
     x = int(W * 0.02) if panel_open() else (W - width) // 2
     return {name: pygame.Rect(x, int(H * (0.16 + i * gap)), width, height)
@@ -405,6 +417,9 @@ def is_bot(side):
 
 def whiffing(side):
     """Advanced bot deciding to miss. Error 100% means every time."""
+    if (side == 1 and not sim and not two_players and not endless
+            and level == "Perfect"):
+        return rolls[side] < 0.02
     return (is_bot(side) and bot_level(side) == "Advanced"
             and rolls[side] < bot_numbers(side)["error"] / 100)
 
@@ -419,6 +434,11 @@ def guide_perfect(side):
     if (vel[1] < 0) != (side == 1):
         return
     gap = ball.top - top.bottom if side == 1 else player.top - ball.bottom
+    if whiffing(side):
+        away = board.left if ball.centerx > board.centerx else board.right
+        paddle.centerx += round((away - paddle.centerx) * 0.1)
+        paddle.clamp_ip(board)
+        return
     target = ball.centerx - aims[side] * 0.45 * paddle_w
     pull = 1 if gap < ball.h * 3 else 0.15
     paddle.centerx += round((target - paddle.centerx) * pull)
@@ -468,7 +488,7 @@ def rage_speed():
 
 def survival():
     """1 player against the Perfect bot: just see how long you last."""
-    return not sim and not two_players and level == "Perfect"
+    return endless and not sim and not two_players and level == "Perfect"
 
 
 def rally_event():
@@ -540,13 +560,11 @@ def move_ball(dt):
                 if survival() and paddle is player:
                     global survived
                     survived += 1
+                    record()
 
         if ball.top > board.bottom or ball.bottom < board.top:
             if survival() and ball.top > board.bottom:
                 state = "over"  # one miss ends the run
-                if survived > PREFS["best"]:
-                    PREFS["best"] = survived
-                    save_prefs()
                 return
             if ball.top > board.bottom:
                 scores[1] += 1
@@ -554,7 +572,8 @@ def move_ball(dt):
             else:
                 scores[0] += 1
                 serve(-1)
-            if max(scores) >= CONFIG["win"]:
+            record()
+            if max(scores) >= CONFIG["win"] and not endless_1p():
                 state = "over"
             return
 
@@ -746,6 +765,10 @@ def tap(point):
                 if name.startswith("diff:"):
                     set_difficulty(name[5:])
                     continue
+                if name == "mode":
+                    global endless
+                    endless = not endless
+                    continue
                 if name in ("flix", "miniflix"):
                     run_flix_test(name == "miniflix")
                     return
@@ -836,14 +859,19 @@ def update(dt):
     move_balls(dt * speed * (TWO_PLAYER_SPEED if two_players else 1))
 
 
+@functools.lru_cache(maxsize=256)
+def render(message, colour, use):
+    return use.render(message, True, colour)
+
+
 def text(message, center, colour=WHITE, use=font):
-    image = use.render(message, True, colour)
+    image = render(message, tuple(colour), use)
     screen.blit(image, image.get_rect(center=center))
 
 
 def draw_button(label, rect, colour=None):
     pygame.draw.rect(screen, colour or BUTTON, rect, border_radius=20)
-    image = font.render(label, True, WHITE)
+    image = render(label, WHITE, font)
     if image.get_width() > rect.w - 12:  # shrink long labels to fit
         scale = (rect.w - 12) / image.get_width()
         image = pygame.transform.smoothscale(
@@ -1057,6 +1085,7 @@ def draw(flip=True):
             "level": f"< {'Red bot' if sim else 'Bot'}: {level} >",
             "level2": f"< Green bot: {level2} >",
             "flix": "The Flix Test",
+            "mode": f"Mode: {'Endless' if endless else 'Regular'}",
             "miniflix": "Mini Flix Test",
             "sim_speed": f"< Watch speed: {sim_speed}x >",
             "ball": f"< Ball: {preset_name(BALL_SIZES, CONFIG['ball'])} >",
@@ -1113,8 +1142,8 @@ def draw(flip=True):
         pygame.draw.ellipse(screen, colour, ball)
         if extra:
             pygame.draw.ellipse(screen, BALL_COLOR, extra[4])
-        if survival():
-            text(f"Score: {survived}", (W // 2, H // 2 + H // 12))
+        if endless_1p():
+            text(f"Score: {run_score()}", (W // 2, H // 2 + H // 12))
         else:
             text(str(scores[1]), (W // 2, H // 2 - H // 12))
             text(str(scores[0]), (W // 2, H // 2 + H // 12))
@@ -1146,7 +1175,7 @@ def draw(flip=True):
             if online:
                 winner = "You win!" if scores[0] > scores[1] else "You lose"
             if survival():
-                winner = f"Score: {survived}  Best: {PREFS['best']}"
+                winner = f"Score: {survived}"
             text(winner, (W // 2, H // 3))
             text("Tap to leave" if online else "Tap to play again", (W // 2, H * 2 // 3))
             draw_button("Menu", back_button)
@@ -1194,12 +1223,13 @@ def splash():
 # ============ SETTINGS, COLORS AND ONLINE PLAY ============
 # Online uses a free public MQTT test relay: no sign-up, but no guarantees.
 BROKER, PORT = "broker.hivemq.com", 1883
-ONLINE_PROTOCOL = "v2"  # Bump this to separate incompatible app versions.
+ONLINE_PROTOCOL = "v3"  # Bump this to separate incompatible app versions.
 ROOT = f"flixerxd_pong/{ONLINE_PROTOCOL}/"
 MY_ID = "%012x" % random.getrandbits(48)
 VERSION_LABEL = "Alpha v1.5"
 
-home_buttons = {"Play": button(0.48), "Settings": button(0.61)}
+home_buttons = {"Play": button(0.44), "Leaderboard": button(0.55),
+                "Account": button(0.66), "Settings": button(0.77)}
 online_button = button(0.81)
 online_rows = {name: button(0.27 + i * 0.1, 0.85) for i, name in enumerate(
     ("quick", "quick_ab", "create", "join", "ranked"))}
@@ -1252,6 +1282,9 @@ class Relay:
         self.sock = None
         self.status = "connecting"
         self.lock = threading.Lock()
+        self.outbox = {}  # newest message of each kind, waiting to go
+        self.wake = threading.Event()
+        threading.Thread(target=self.sender, daemon=True).start()
         threading.Thread(target=self.run, daemon=True).start()
 
     def packet(self, kind, body):
@@ -1267,10 +1300,22 @@ class Relay:
         except (OSError, AttributeError):
             self.status = "offline"
 
+    def sender(self):
+        """Sends in the background so a slow network never freezes the game."""
+        while self.status != "closed":
+            self.wake.wait(0.2)
+            self.wake.clear()
+            while self.outbox and self.status == "online":
+                key = next(iter(self.outbox))
+                self.packet(0x30, self.outbox.pop(key))
+            if self.status == "closed" and self.sock:
+                self.sock.close()
+
     def run(self):
         try:
             sock = socket.create_connection((BROKER, PORT), timeout=6)
             sock.settimeout(1)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.sock = sock
             self.packet(0x10, mqtt_text("MQTT") + b"\x04\x02\x00\x3c"
                         + mqtt_text("fxd" + MY_ID))
@@ -1324,9 +1369,15 @@ class Relay:
 
     def send(self, topic, message):
         if self.status == "online":
-            self.packet(0x30, mqtt_text(ROOT + topic) + json.dumps(message).encode())
+            # a newer position replaces an unsent older one
+            key = (topic, message.get("t"), message.get("k"))
+            self.outbox[key] = (mqtt_text(ROOT + topic)
+                                + json.dumps(message, separators=(",", ":")).encode())
+            self.wake.set()
 
     def close(self):
+        for body in list(self.outbox.values()):
+            self.packet(0x30, body)  # make sure "bye" goes out
         self.status = "closed"
         if self.sock:
             self.sock.close()
@@ -1369,6 +1420,7 @@ def begin_match(role, abilities):
     online, searching, guest_fx, last_ball = role, None, 0, None
     fx_out.clear()
     timers["heard"] = time.time()
+    glide["top"] = None
     start_game()
 
 
@@ -1436,12 +1488,16 @@ def snapshot():
             speed = (0, 0)
     last_ball = (now, place)
     message = {"t": "state", "id": MY_ID, "s": state, "c": countdown,
-               "b": place, "v": speed, "p": across(player.centerx),
+               **me(),
+               "b": [round(v, 4) for v in place], "v": speed, "p": across(player.centerx),
                "sc": scores, "ab": abilities_on, "r": raging, "cu": bool(curve),
                "a": list(active), "ar": [k for s, k in armed if s == 1],
                "cd": {k: t for (s, k), t in cooling.items() if s == 1},
                "fx": fx_out[-5:], "bn": banner[0] if banner[1] > 0 else ""}
     return message
+
+
+glide = {"top": None}
 
 
 def apply_snapshot(m):
@@ -1455,7 +1511,7 @@ def apply_snapshot(m):
                    board.top + round((1 - m["b"][1]) * board.h))
     pos[:] = [ball.x, ball.y]
     vel[:] = [m["v"][0] * board.w, -m["v"][1] * board.h]
-    top.centerx = board.left + int(m["p"] * board.w)
+    glide["top"] = board.left + int(m["p"] * board.w)
     scores[:] = [m["sc"][1], m["sc"][0]]
     active.clear()
     active.update({k: 1 for k in m["a"]})
@@ -1487,7 +1543,7 @@ def handle(topic, m):
             room, opponent, timers["asked"] = MY_ID, sender, now
             relay.subscribe(f"room/{room}/host")
         if kind == "seek" and sender == opponent and room == MY_ID:
-            relay.send(topic, {"t": "invite", "id": MY_ID, "to": sender})
+            relay.send(topic, {"t": "invite", "id": MY_ID, "to": sender, **me()})
         elif kind == "invite" and m.get("to") == MY_ID and room != sender:
             room, opponent, timers["asked"] = sender, sender, now
             relay.subscribe(f"room/{room}/guest")
@@ -1500,8 +1556,7 @@ def handle(topic, m):
         elif online == "host" and sender == opponent:
             timers["heard"] = now
             if kind == "move":
-                top.centerx = board.left + int(m["x"] * board.w)
-                top.clamp_ip(board)
+                glide["top"] = board.left + int(m["x"] * board.w)
             elif kind == "ab" and abilities_on and state == "play" and m["k"] in ABILITIES:
                 use_ability(1, m["k"])
             elif kind == "bye":
@@ -1535,19 +1590,19 @@ def net_tick(dt):
         return
     if now - timers["presence"] > 3:
         timers["presence"] = now
-        relay.send("online", {"id": MY_ID})
+        relay.send("online", {"id": MY_ID, **me()})
     if searching and now - timers["search"] > 0.7:
         timers["search"] = now
-        if searching in ("quick", "quick_ab"):
+        if searching in ("quick", "quick_ab", "ranked"):
             if room and now - timers["asked"] > 5:
                 room = opponent = ""  # no answer, look again
-            relay.send(f"lobby/{searching}", {"t": "seek", "id": MY_ID})
+            relay.send(f"lobby/{searching}", {"t": "seek", "id": MY_ID, **me()})
         if room and room != MY_ID and searching != "host":
-            relay.send(f"room/{room}/host", {"t": "join", "id": MY_ID})
+            relay.send(f"room/{room}/host", {"t": "join", "id": MY_ID, **me()})
         if searching == "join" and now - timers["asked"] > 10:
             stop_search()
             note = "No game found with that code"
-    if online and now - timers["send"] > 0.04:
+    if online and now - timers["send"] > 0.033:
         timers["send"] = now
         if online == "host":
             relay.send(out_topic(), snapshot())
@@ -1563,11 +1618,17 @@ _tap, _draw = tap, draw
 
 
 def update(dt):
+    if online and glide["top"] is not None:
+        top.centerx += round((glide["top"] - top.centerx) * min(1, dt * 18))
+        top.clamp_ip(board)
     if online != "guest":
         _update(dt)
-    elif state == "play" and time.time() - timers["heard"] < 0.2:
+    elif state == "play" and time.time() - timers["heard"] < 0.35:
         pos[0] += vel[0] * dt  # smooth the ball between messages
         pos[1] += vel[1] * dt
+        if not board.left <= pos[0] <= board.right - ball.w:
+            vel[0] = -vel[0]
+            pos[0] = max(board.left, min(board.right - ball.w, pos[0]))
         ball.topleft = (round(pos[0]), round(pos[1]))
 
 
@@ -1725,9 +1786,9 @@ def draw(flip=True):
             else:
                 names = {"quick": "Quick play", "quick_ab": "Quick play: abilities",
                          "create": "Create code", "join": "Join code",
-                         "ranked": "Ranked (coming soon)"}
+                         "ranked": "Ranked"}
                 for name, rect in online_rows.items():
-                    usable = status == "online" and name != "ranked"
+                    usable = status == "online"
                     draw_button(names[name], rect, None if usable else (80, 80, 90))
                 text(note, (W // 2, int(H * 0.77)), RED)
             draw_button("Cancel" if searching else "Back", back_button)
@@ -1744,6 +1805,507 @@ def go_back():
         tap(menu_button.center)
     else:
         tap(back_button.center)
+
+
+# ============ 1.0.0: ACCOUNTS, LEADERBOARDS, RANKED ============
+ACCOUNTS_FILE = os.path.join(os.path.dirname(PREFS_FILE), "pong_cloud.json")
+NAME_OK = set(string.ascii_letters + string.digits + "-_")
+CATEGORIES = ("Easy", "Medium", "Hard", "Insane", "Perfect")
+data = {"accounts": {}, "current": None, "players": {}}
+try:
+    with open(ACCOUNTS_FILE) as file:
+        data.update(json.load(file))
+except (OSError, ValueError):
+    pass
+ranked = rated = False
+foe = ""
+form = {"mode": "Log in", "name": "", "password": "", "field": "name",
+        "shift": False, "symbols": False, "message": ""}
+board_view = ["Bot", "Easy"]
+
+
+def save_data():
+    try:
+        with open(ACCOUNTS_FILE + ".tmp", "w") as file:
+            json.dump(data, file)
+        os.replace(ACCOUNTS_FILE + ".tmp", ACCOUNTS_FILE)
+    except OSError:
+        pass
+
+
+def account():
+    return data["accounts"].get(data["current"])
+
+
+def me():
+    mine = account()
+    return {"n": mine["name"], "e": mine["elo"]} if mine else {}
+
+
+# ---- best scores: only for unchanged presets ----
+def fair_run():
+    keys_used = ("paddle", "ball", "map", "start", "speed_up", "no_max")
+    return (endless_1p() and level in CATEGORIES and not abilities_on
+            and all(CONFIG[k] == DEFAULTS[k] for k in keys_used))
+
+
+def endless_1p():
+    return endless and not sim and not two_players and not online
+
+
+def run_score():
+    return survived if level == "Perfect" else scores[0]
+
+
+def record():
+    mine = account()
+    if mine and fair_run() and run_score() > mine["best"].get(level, 0):
+        mine["best"][level] = run_score()
+        mine["dirty"] = True
+        save_data()
+
+
+# ---- ranked ----
+def elo_change(mine, theirs, won):
+    if won:
+        return max(1, 10 + 0.1 * (theirs - mine))
+    return -min(100, 10 + 0.25 * max(0, mine - theirs))
+
+
+def rate(won):
+    global rated, note
+    mine = account()
+    if not (ranked and not rated and mine):
+        return
+    rated = True
+    mine.pop("pending", None)
+    change = elo_change(mine["elo"], data["players"].get(foe, ["", 1000])[1], won)
+    mine["elo"] = round(max(0, mine["elo"] + change), 1)
+    mine["dirty"] = True
+    banner[:] = [f"{change:+.1f} ELO", 6.0]
+    save_data()
+
+
+def settle_unfinished():
+    """Closing the app during a ranked match counts as a loss."""
+    mine = account()
+    if mine and "pending" in mine:
+        theirs = mine.pop("pending")
+        mine["elo"] = round(max(0, mine["elo"] + elo_change(mine["elo"], theirs, False)), 1)
+        mine["dirty"] = True
+
+
+_begin, _leave, _handle, _net = begin_match, leave_match, handle, net_tick
+
+
+def begin_match(role, abilities):
+    global ranked, rated, foe
+    ranked, rated, foe = searching == "ranked", False, opponent
+    _begin(role, abilities)
+    if ranked and account():
+        account()["pending"] = data["players"].get(foe, ["", 1000])[1]
+        save_data()
+
+
+def leave_match(message=""):
+    global ranked
+    if online and ranked and not rated:
+        if message == "Opponent left":
+            rate(True)
+        elif message == "":
+            rate(False)
+        elif account():
+            account().pop("pending", None)  # connection problem: no change
+            save_data()
+    ranked = False
+    _leave(message)
+
+
+def handle(topic, m):
+    name, elo = m.get("n"), m.get("e")
+    if (isinstance(name, str) and isinstance(elo, (int, float))
+            and 0 < len(name) <= 12 and not set(name) - NAME_OK
+            and m.get("id") != MY_ID):
+        data["players"][str(m.get("id"))] = [name, elo]
+        while len(data["players"]) > 50:
+            del data["players"][next(iter(data["players"]))]
+    _handle(topic, m)
+
+
+def net_tick(dt):
+    _net(dt)
+    cloud_tick()
+    if online and ranked and state == "over" and not rated:
+        rate(scores[0] > scores[1])
+
+
+# ---- screens ----
+account_buttons = {"Log in": button(0.4), "Sign up": button(0.52),
+                   "Log out": button(0.64)}
+name_box, pass_box = button(0.17, 0.85), button(0.27, 0.85)
+tabs = {"Bot": pygame.Rect(W // 20, H // 6, W * 43 // 100, H // 16),
+        "Player": pygame.Rect(W * 52 // 100, H // 6, W * 43 // 100, H // 16)}
+category_tabs = {name: pygame.Rect(W * (2 + 19.5 * i) // 100, H // 4,
+                                   W * 18 // 100, H // 18)
+                 for i, name in enumerate(CATEGORIES)}
+_keyboards = {}
+
+
+def keyboard():
+    look = (form["symbols"], form["shift"])
+    if look not in _keyboards:
+        rows = (["1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.<>/?\\|"]
+                if form["symbols"] else
+                ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm-_"])
+        if form["shift"] and not form["symbols"]:
+            rows = [r.upper() for r in rows]
+        found = {}
+        for y, row in enumerate(rows):
+            left = (W - len(row) * (W // 10)) // 2
+            for x, char in enumerate(row):
+                found[char] = pygame.Rect(left + x * (W // 10) + 2,
+                                          int(H * (0.46 + y * 0.07)),
+                                          W // 10 - 4, int(H * 0.06))
+        for i, label in enumerate(("Shift", "#+=", "Space", "Del", "OK")):
+            found[label] = pygame.Rect(i * W // 5 + 3, int(H * 0.75),
+                                       W // 5 - 6, int(H * 0.065))
+        _keyboards[look] = found
+    return _keyboards[look]
+
+
+def type_key(key):
+    field = form["field"]
+    if key == "Shift":
+        form["shift"] = not form["shift"]
+    elif key == "#+=":
+        form["symbols"] = not form["symbols"]
+    elif key == "Del":
+        form[field] = form[field][:-1]
+    elif key == "OK":
+        if field == "name":
+            form["field"] = "password"
+        else:
+            submit_form()
+    else:
+        char = " " if key == "Space" else key
+        if field == "name":
+            if char in NAME_OK and len(form["name"]) < 12:
+                form["name"] += char
+        elif len(form["password"]) < 64:
+            form["password"] += char
+
+
+_tap2, _draw2 = tap, draw
+
+
+def tap(point):
+    global state, searching, note
+    if state == "home" and home_buttons["Account"].collidepoint(point):
+        state = "account"
+    elif state == "home" and home_buttons["Leaderboard"].collidepoint(point):
+        state = "board"
+    elif state == "account":
+        if back_button.collidepoint(point):
+            state = "home"
+        for label, rect in account_buttons.items():
+            if rect.collidepoint(point):
+                if label == "Log out":
+                    data["current"] = None
+                    save_data()
+                else:
+                    form.update(mode=label, name="", password="",
+                                field="name", message="")
+                    state = "keyboard"
+    elif state == "keyboard":
+        if back_button.collidepoint(point):
+            state = "account"
+        elif name_box.collidepoint(point):
+            form["field"] = "name"
+        elif pass_box.collidepoint(point):
+            form["field"] = "password"
+        for key, rect in keyboard().items():
+            if rect.collidepoint(point):
+                type_key(key)
+                break
+    elif state == "board":
+        if back_button.collidepoint(point):
+            state = "home"
+        for name, rect in tabs.items():
+            if rect.collidepoint(point):
+                board_view[0] = name
+        for name, rect in category_tabs.items():
+            if rect.collidepoint(point):
+                board_view[1] = name
+    elif (state == "online" and not searching and relay.status == "online"
+          and online_rows["ranked"].collidepoint(point)):
+        if account():
+            searching, note = "ranked", ""
+        else:
+            note = "Log in from the main menu first"
+    else:
+        _tap2(point)
+
+
+def draw(flip=True):
+    mine = account()
+    if state == "account":
+        screen.fill(BG)
+        text("ACCOUNT", (W // 2, H // 9), use=big_font)
+        text(f"{mine['name']}  |  {mine['elo']} ELO" if mine else "Not logged in",
+             (W // 2, H // 4), GREEN)
+        for label, rect in account_buttons.items():
+            if mine or label != "Log out":
+                draw_button(label, rect)
+        text("Works on any phone", (W // 2, int(H * 0.76)))
+    elif state == "keyboard":
+        screen.fill(BG)
+        text(form["mode"], (W // 2, H // 12), use=big_font)
+        for field, rect, shown in (("name", name_box, form["name"]),
+                                   ("password", pass_box, "*" * len(form["password"]))):
+            draw_button(f"{field.title()}: {shown[-20:]}", rect,
+                        (40, 140, 80) if form["field"] == field else None)
+        text(form["message"], (W // 2, int(H * 0.37)), RED)
+        for key, rect in keyboard().items():
+            draw_button(key, rect)
+    elif state == "board":
+        screen.fill(BG)
+        text("LEADERBOARD", (W // 2, H // 10), use=big_font)
+        for name, rect in tabs.items():
+            draw_button(name, rect, (40, 140, 80) if name == board_view[0] else None)
+        if board_view[0] == "Bot":
+            for name, rect in category_tabs.items():
+                draw_button(name, rect,
+                            (40, 140, 80) if name == board_view[1] else None)
+            text("Endless mode: times survived" if board_view[1] == "Perfect"
+                 else "Endless mode: times scored", (W // 2, int(H * 0.33)))
+        else:
+            text("Ranked Elo, all players", (W // 2, int(H * 0.28)))
+        _, rows, error = board_cache.get(board_key(), (0, None, None))
+        for i, (name, value) in enumerate(rows or []):
+            text(f"{i + 1}. {name}   {value}", (W // 2, int(H * (0.39 + i * 0.055))))
+        if not rows:
+            text("Can't connect" if error else
+                 "Loading..." if rows is None else "No scores yet", (W // 2, H // 2))
+    else:
+        _draw2(False)
+        if state == "home":
+            text(mine["name"] if mine else "", (W // 2, int(H * 0.34)))
+        elif state == "over" and endless_1p() and not mine:
+            text("Log in to save scores", (W // 2, int(H * 0.42)))
+    if state in ("account", "keyboard", "board"):
+        draw_button("Back", back_button)
+    if flip:
+        pygame.display.flip()
+
+
+settle_unfinished()
+
+
+# ============ CLOUD ACCOUNTS (Firebase) ============
+# These two values are meant to be inside the app. The database rules
+# are what protect the accounts.
+API_KEY = "AIzaSyCJGTLrk-C7KyMFdFN0VvBQiTzYxChtjJE"
+DB_URL = "https://flixpong-account-system-default-rtdb.firebaseio.com"
+AUTH_URL = "https://identitytoolkit.googleapis.com/v1/accounts:"
+TOKEN_URL = "https://securetoken.googleapis.com/v1/token?key="
+EMAIL_END = "@flixpong.example.com"  # must match the database rules
+
+cloud_results = queue.Queue()
+tokens = {}  # uid -> (id token, time it expires)
+busy = set()
+last_sync = 0
+board_cache = {}
+
+try:
+    import certifi
+    SECURE = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    SECURE = ssl.create_default_context()
+
+
+class CloudError(Exception):
+    pass
+
+
+def http(url, body=None, method=None, as_form=False):
+    headers, sent = {}, None
+    if body is not None:
+        if as_form:
+            sent = urllib.parse.urlencode(body).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            sent = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, sent, headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=10, context=SECURE) as reply:
+            return json.loads(reply.read())
+    except urllib.error.HTTPError as error:
+        try:
+            detail = json.loads(error.read())["error"]
+            raise CloudError(detail["message"] if isinstance(detail, dict) else detail)
+        except (ValueError, KeyError, TypeError):
+            raise CloudError(f"Server error {error.code}")
+    except (OSError, ValueError):
+        raise CloudError("OFFLINE")
+
+
+def background(name, job, done):
+    """Run a network job without freezing the game."""
+    if name in busy:
+        return
+    busy.add(name)
+
+    def work():
+        try:
+            cloud_results.put((name, done, job(), None))
+        except Exception as error:  # report it, never crash the game
+            cloud_results.put((name, done, None, str(error)))
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def token_for(uid, refresh):
+    if uid not in tokens or time.time() > tokens[uid][1]:
+        reply = http(TOKEN_URL + API_KEY, {"grant_type": "refresh_token",
+                     "refresh_token": refresh}, as_form=True)
+        tokens[uid] = (reply["id_token"], time.time() + int(reply["expires_in"]) - 60)
+    return tokens[uid][0]
+
+
+def save_profile(uid, profile, token):
+    body = {"name": profile["name"], "elo": profile["elo"], "best": profile["best"]}
+    http(f"{DB_URL}/players/{uid}.json?auth={token}", body, "PUT")
+
+
+def sign_in(mode, name, password):
+    """Runs in the background. Returns (uid, profile)."""
+    action = "signUp" if mode == "Sign up" else "signInWithPassword"
+    reply = http(AUTH_URL + action + "?key=" + API_KEY,
+                 {"email": name.lower() + EMAIL_END, "password": password,
+                  "returnSecureToken": True})
+    uid, token = reply["localId"], reply["idToken"]
+    tokens[uid] = (token, time.time() + int(reply["expiresIn"]) - 60)
+    found = http(f"{DB_URL}/players/{uid}.json")
+    profile = {"name": name, "elo": 1000, "best": {}}
+    if found:
+        profile.update(found)
+    else:
+        save_profile(uid, profile, token)
+    profile["refresh"] = reply["refreshToken"]  # the password is never saved
+    return uid, profile
+
+
+def submit_form():
+    name, password = form["name"], form["password"]
+    if not 1 <= len(name) <= 12 or set(name) - NAME_OK:
+        form["message"] = "Name: 1-12 letters, numbers, - _"
+    elif len(password) < 6:
+        form["message"] = "Password needs 6+ characters"
+    else:
+        form["message"] = "Connecting..."
+        mode = form["mode"]
+        background("login", lambda: sign_in(mode, name, password), signed_in)
+
+
+def signed_in(result, error):
+    global state
+    if error:
+        messages = {"EMAIL_EXISTS": "That name is taken",
+                    "INVALID_LOGIN_CREDENTIALS": "Wrong name or password",
+                    "INVALID_PASSWORD": "Wrong name or password",
+                    "EMAIL_NOT_FOUND": "Wrong name or password",
+                    "OFFLINE": "No internet connection",
+                    "OPERATION_NOT_ALLOWED": "Email sign-in is turned off",
+                    "Permission denied": "Database rules blocked it"}
+        form["message"] = messages.get(error, error[:36])
+        return
+    uid, profile = result
+    old = data["accounts"].get(uid, {})
+    if old.get("dirty"):  # keep progress that wasn't uploaded yet
+        profile["elo"] = old["elo"]
+        for key, value in old["best"].items():
+            profile["best"][key] = max(value, profile["best"].get(key, 0))
+        profile["dirty"] = True
+    if "pending" in old:
+        profile["pending"] = old["pending"]
+    data["accounts"][uid] = profile
+    data["current"] = uid
+    settle_unfinished()
+    save_data()
+    form.update(name="", password="", message="")
+    if state == "keyboard":
+        state = "account"
+
+
+def refresh_profile():
+    """Upload new scores, or fetch what was earned on another phone."""
+    uid, mine = data["current"], account()
+    if not mine:
+        return
+    copy = json.loads(json.dumps(mine))
+
+    def job():
+        found = http(f"{DB_URL}/players/{uid}.json") or {}
+        best = dict(found.get("best", {}))
+        for key, value in copy["best"].items():
+            best[key] = max(value, best.get(key, 0))
+        if copy.get("dirty"):
+            copy["best"] = best
+            save_profile(uid, copy, token_for(uid, copy["refresh"]))
+            return copy["elo"], best
+        return found.get("elo", copy["elo"]), best
+
+    def done(result, error):
+        if error:
+            return  # tried again later
+        elo, best = result
+        for key, value in best.items():
+            mine["best"][key] = max(value, mine["best"].get(key, 0))
+        if mine["elo"] == copy["elo"]:  # nothing changed while uploading
+            mine["elo"] = elo
+            if mine["best"] == best:
+                mine.pop("dirty", None)
+        save_data()
+
+    background("sync", job, done)
+
+
+def fetch_board(key):
+    order = "elo" if key == "Player" else "best/" + key
+
+    def job():
+        query = urllib.parse.urlencode({"orderBy": f'"{order}"', "limitToLast": 8})
+        found = http(f"{DB_URL}/players.json?{query}") or {}
+        rows = [(p["name"], p["elo"] if key == "Player"
+                 else p.get("best", {}).get(key, 0)) for p in found.values()]
+        return sorted((r for r in rows if r[1]), key=lambda r: -r[1])
+
+    def done(rows, error):
+        board_cache[key] = (time.time(), rows, error)
+
+    background("board" + key, job, done)
+
+
+def board_key():
+    return "Player" if board_view[0] == "Player" else board_view[1]
+
+
+def cloud_tick():
+    global last_sync
+    while not cloud_results.empty():
+        name, done, result, error = cloud_results.get()
+        busy.discard(name)
+        done(result, error)
+    mine = account()
+    idle = state not in ("play", "countdown")
+    if mine and idle and time.time() - last_sync > (5 if mine.get("dirty") else 60):
+        last_sync = time.time()
+        refresh_profile()
+    if state == "board":
+        cached = board_cache.get(board_key())
+        if not cached or time.time() - cached[0] > 15:
+            fetch_board(board_key())
 
 
 # The loading screen picture, stored as text so the game stays one file
