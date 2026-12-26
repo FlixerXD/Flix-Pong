@@ -5,7 +5,7 @@ package.domain = com.flixerxd
 source.dir = .
 source.include_exts = py,png
 version = 1.0
-requirements = python3,pygame==2.5.2
+requirements = python3,cython,pygame==2.5.2
 icon.filename = %(source.dir)s/icon.png
 presplash.color = #000000
 orientation = portrait
