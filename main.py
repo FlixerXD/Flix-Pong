@@ -1229,7 +1229,7 @@ BROKER, PORT = "broker.hivemq.com", 1883
 ONLINE_PROTOCOL = "v3"  # Bump this to separate incompatible app versions.
 ROOT = f"flixerxd_pong/{ONLINE_PROTOCOL}/"
 MY_ID = "%012x" % random.getrandbits(48)
-VERSION_LABEL = "Alpha v1.2.0"
+VERSION_LABEL = "Release V1.2.1"
 
 home_buttons = {"Play": button(0.44), "Leaderboard": button(0.55),
                 "Account": button(0.66), "Settings": button(0.77)}
@@ -2016,56 +2016,48 @@ achievement_rows = {
     "Owner": pygame.Rect(W // 20, int(H * 0.52), W * 9 // 10, H // 10),
 }
 name_box, pass_box = button(0.17, 0.85), button(0.27, 0.85)
+submit_form_button = button(0.42, 0.6)
 tabs = {"Bot": pygame.Rect(W // 20, H // 6, W * 43 // 100, H // 16),
         "Player": pygame.Rect(W * 52 // 100, H // 6, W * 43 // 100, H // 16)}
 category_tabs = {name: pygame.Rect(W * (2 + 19.5 * i) // 100, H // 4,
                                    W * 18 // 100, H // 18)
                  for i, name in enumerate(CATEGORIES)}
-_keyboards = {}
+def focus_account_field(field):
+    form["field"] = field
+    pygame.key.start_text_input()
+    rect = name_box if field == "name" else pass_box
+    pygame.key.set_text_input_rect(rect)
 
 
-def keyboard():
-    look = (form["symbols"], form["shift"])
-    if look not in _keyboards:
-        rows = (["1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.<>/?\\|"]
-                if form["symbols"] else
-                ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm-_"])
-        if form["shift"] and not form["symbols"]:
-            rows = [r.upper() for r in rows]
-        found = {}
-        for y, row in enumerate(rows):
-            left = (W - len(row) * (W // 10)) // 2
-            for x, char in enumerate(row):
-                found[char] = pygame.Rect(left + x * (W // 10) + 2,
-                                          int(H * (0.46 + y * 0.07)),
-                                          W // 10 - 4, int(H * 0.06))
-        for i, label in enumerate(("Shift", "#+=", "Space", "Del", "OK")):
-            found[label] = pygame.Rect(i * W // 5 + 3, int(H * 0.75),
-                                       W // 5 - 6, int(H * 0.065))
-        _keyboards[look] = found
-    return _keyboards[look]
+def stop_account_input():
+    pygame.key.stop_text_input()
 
 
-def type_key(key):
+def type_account_text(value):
     field = form["field"]
-    if key == "Shift":
-        form["shift"] = not form["shift"]
-    elif key == "#+=":
-        form["symbols"] = not form["symbols"]
-    elif key == "Del":
-        form[field] = form[field][:-1]
-    elif key == "OK":
-        if field == "name":
-            form["field"] = "password"
-        else:
-            submit_form()
-    else:
-        char = " " if key == "Space" else key
-        if field == "name":
+    if field == "name":
+        for char in value:
             if char in NAME_OK and len(form["name"]) < 12:
                 form["name"] += char
-        elif len(form["password"]) < 64:
-            form["password"] += char
+    else:
+        chars = "".join(char for char in value if char.isprintable())
+        form["password"] = (form["password"] + chars)[:64]
+
+
+def account_keydown(key):
+    global state
+    if key in (pygame.K_AC_BACK, pygame.K_ESCAPE):
+        stop_account_input()
+        state = "account"
+    elif key == pygame.K_BACKSPACE:
+        field = form["field"]
+        form[field] = form[field][:-1]
+    elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+        if form["field"] == "name":
+            focus_account_field("password")
+        else:
+            stop_account_input()
+            submit_form()
 
 
 _tap2, _draw2 = tap, draw
@@ -2103,6 +2095,7 @@ def tap(point):
                     form.update(mode=label, name="", password="",
                                 field="name", message="")
                     state = "keyboard"
+                    focus_account_field("name")
     elif state == "achievements":
         if back_button.collidepoint(point):
             state = "account"
@@ -2113,15 +2106,18 @@ def tap(point):
                     break
     elif state == "keyboard":
         if back_button.collidepoint(point):
+            stop_account_input()
             state = "account"
         elif name_box.collidepoint(point):
-            form["field"] = "name"
+            focus_account_field("name")
         elif pass_box.collidepoint(point):
-            form["field"] = "password"
-        for key, rect in keyboard().items():
-            if rect.collidepoint(point):
-                type_key(key)
-                break
+            focus_account_field("password")
+        elif submit_form_button.collidepoint(point):
+            if form["field"] == "name":
+                focus_account_field("password")
+            else:
+                stop_account_input()
+                submit_form()
     elif state == "board":
         if back_button.collidepoint(point):
             state = "home"
@@ -2177,8 +2173,8 @@ def draw(flip=True):
             draw_button(f"{field.title()}: {shown[-20:]}", rect,
                         (40, 140, 80) if form["field"] == field else None)
         text(form["message"], (W // 2, int(H * 0.37)), RED)
-        for key, rect in keyboard().items():
-            draw_button(key, rect)
+        draw_button("Next" if form["field"] == "name" else form["mode"],
+                    submit_form_button)
     elif state == "board":
         screen.fill(BG)
         text("LEADERBOARD", (W // 2, H // 10), use=big_font)
@@ -2363,6 +2359,7 @@ def signed_in(result, error):
                     "Permission denied": "Database rules blocked it"}
         form["message"] = messages.get(error, error[:36])
         return
+    stop_account_input()
     uid, profile = result
     old = data["accounts"].get(uid, {})
     normalize_account(profile)
@@ -2769,6 +2766,12 @@ while True:
         if event.type == pygame.QUIT:
             pygame.quit()
             sys.exit()
+        if event.type == pygame.TEXTINPUT and state == "keyboard":
+            type_account_text(event.text)
+            continue
+        if event.type == pygame.KEYDOWN and state == "keyboard":
+            account_keydown(event.key)
+            continue
         if event.type == pygame.KEYDOWN and event.key in (pygame.K_AC_BACK,
                                                         pygame.K_ESCAPE):
             go_back()
